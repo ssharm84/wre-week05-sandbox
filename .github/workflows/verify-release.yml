@@ -1,1 +1,72 @@
+name: Verify release
+run-name: Verify release ${{ inputs.version }} / ${{ inputs.arch }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: CLI version (without v)
+        type: choice
+        required: true
+        default: '2.105.0'
+        options: ['2.105.0', '2.106.1']
+      arch:
+        description: Linux asset architecture
+        type: choice
+        required: true
+        default: arm64
+        options: [arm64, amd64]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_HOST: github.com
+  REPO: cli/cli
+  SIGNER: cli/cli/.github/workflows/deployment.yml
+  SOURCE_SHA: e1219499a578b69e3437adaa31cd60614e23c802
+  REQUIRED_PLATFORM: linux/arm64
+jobs:
+  verify-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+      ARCH: ${{ inputs.arch }}
+    steps:
+      - name: Download and check exact checksum
+        run: |
+          case "$VERSION" in 2.105.0|2.106.1) ;; *) exit 1 ;; esac
+          case "$ARCH" in arm64|amd64) ;; *) exit 1 ;; esac
+          printf 'version=%s arch=%s\n' "$VERSION" "$ARCH"
+          gh --version
+          gh attestation verify --help
+          ASSET="gh_${VERSION}_linux_${ARCH}.tar.gz"
+          CHECKSUMS="gh_${VERSION}_checksums.txt"
+          printf 'ASSET=%s\n' "$ASSET" >> "$GITHUB_ENV"
+          gh release download "v$VERSION" --repo "$REPO" --pattern "$ASSET"
+          gh release download "v$VERSION" --repo "$REPO" --pattern "$CHECKSUMS"
+          awk -v file="$ASSET" '
+            $2 == file { count++; digest=$1 }
+            END {
+              if (count != 1 || length(digest) != 64 || digest ~ /[^0-9a-f]/) exit 1
+              print digest "  " file
+            }' "$CHECKSUMS" > exact-checksum.txt
+          sha256sum --check --strict exact-checksum.txt
+      - name: Verify approved provenance
+        run: |
+          gh attestation verify "$ASSET" --repo "$REPO" \
+            --signer-workflow "$SIGNER" --source-digest "$SOURCE_SHA" 2>&1 |
+            sed -E 's#(https?|HTTPS?)://[^[:space:]]+#[redacted URL]#g'
+      - name: Check required platform
+        run: |
+          printf 'Selected linux/%s; required %s\n' "$ARCH" "$REQUIRED_PLATFORM"
+          test "linux/$ARCH" = "$REQUIRED_PLATFORM"
+      - name: Prepare verified build-context input
+        run: |
+          mkdir build-context
+          cp -- "$ASSET" "build-context/$ASSET"
+          cmp -- "$ASSET" "build-context/$ASSET"
+          sha256sum -- "$ASSET" "build-context/$ASSET"
 
